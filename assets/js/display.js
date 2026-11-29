@@ -324,10 +324,10 @@ function initDisplayMode(sources) {
         return photo;
     }
 
-    // Reuses the decoded photo unless it is still on screen: a fresh copy can be
+    // Reuses the decoded photo unless it is in a tile: a fresh copy can be
     // painted before it is decoded, leaving its tile blank for a moment.
     function imageFor(photo) {
-        const image = photo.image.isConnected ? photo.image.cloneNode(false) : photo.image;
+        const image = photo.image.parentNode ? photo.image.cloneNode(false) : photo.image;
         image.alt = '';
         image.draggable = false;
         image.className = '';
@@ -336,9 +336,11 @@ function initDisplayMode(sources) {
         return image;
     }
 
+    // Detaches the photos too, so imageFor() can reuse them.
     function release(element) {
         for (const image of element.querySelectorAll('img')) {
             use(image.src, -1);
+            image.remove();
         }
     }
 
