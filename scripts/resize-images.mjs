@@ -1,4 +1,4 @@
-import { mkdir, readdir, rename, rm } from 'node:fs/promises';
+import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
@@ -7,6 +7,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const imagesDir = path.join(root, 'images');
 const fullsDir = path.join(imagesDir, 'fulls');
 const thumbsDir = path.join(imagesDir, 'thumbs');
+const sizesFile = path.join(root, '_data', 'photos.json');
 const supportedExtensions = new Set(['.jpg', '.jpeg', '.png', '.webp', '.avif', '.tif', '.tiff']);
 
 async function recompressThumbs() {
@@ -57,8 +58,27 @@ async function ingestNewImages() {
     process.stdout.write(`Processed ${files.length} source images into images/fulls/ and images/thumbs/\n`);
 }
 
+// The gallery lays photos out from these sizes before they download, so rows never jump.
+async function writeSizes() {
+    const entries = await readdir(fullsDir, { withFileTypes: true });
+    const names = entries
+        .filter(entry => entry.isFile() && supportedExtensions.has(path.extname(entry.name).toLowerCase()))
+        .map(entry => entry.name)
+        .sort();
+    const sizes = {};
+    for (const name of names) {
+        const metadata = await sharp(path.join(fullsDir, name)).metadata();
+        const { width, height } = metadata.autoOrient || metadata;
+        sizes[name] = { width, height };
+    }
+    await mkdir(path.dirname(sizesFile), { recursive: true });
+    await writeFile(sizesFile, `${JSON.stringify(sizes, null, 2)}\n`);
+    process.stdout.write(`Recorded the sizes of ${names.length} photos in _data/photos.json\n`);
+}
+
 if (process.argv.includes('--recompress-thumbs')) {
     await recompressThumbs();
-} else {
+} else if (!process.argv.includes('--sizes')) {
     await ingestNewImages();
 }
+await writeSizes();

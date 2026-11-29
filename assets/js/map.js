@@ -14,11 +14,15 @@ const toggles = Array.from(document.querySelectorAll('a[href="#map"]'));
 if (main && toggles.length) {
     const photos = Array.from(main.querySelectorAll('.thumb > a.image'), (anchor, index) => {
         const image = anchor.querySelector('img');
+        const fallback = image ? image.src : anchor.href;
         return {
             index,
             anchor,
             src: anchor.href,
-            preview: image ? image.src : anchor.href,
+            // Pins use the small thumbnails: full-size photos made every zoom step
+            // re-rasterize megapixels of image for each pin.
+            preview: anchor.dataset.thumb ? new URL(anchor.dataset.thumb, location.href).href : fallback,
+            fallback,
             position: null
         };
     });
@@ -59,9 +63,9 @@ function initMapView(photos) {
         });
     }
 
-    window.addEventListener('popstate', sync);
-    window.addEventListener('hashchange', sync);
-    sync();
+    window.addEventListener('popstate', () => sync(true));
+    window.addEventListener('hashchange', () => sync(true));
+    sync(false);
 
     function build() {
         view = document.createElement('section');
@@ -99,7 +103,7 @@ function initMapView(photos) {
 
     function enter() {
         if (location.hash !== '#map') history.pushState({ mapView: true }, '', '#map');
-        open();
+        open(true);
     }
 
     function leave() {
@@ -110,23 +114,34 @@ function initMapView(photos) {
         if (location.hash === '#map') {
             history.replaceState(null, '', location.pathname + location.search);
         }
-        close();
+        close(true);
     }
 
-    function sync() {
-        if (location.hash === '#map') open();
-        else close();
+    function sync(animate) {
+        if (location.hash === '#map') open(animate);
+        else close(animate);
     }
 
-    async function open() {
+    // Cross-fades between the gallery and the map; resolves once the swap is in the DOM.
+    function swap(update, animate) {
+        if (!animate || reducedMotion() || !document.startViewTransition || document.visibilityState !== 'visible') {
+            update();
+            return Promise.resolve();
+        }
+        return document.startViewTransition(update).updateCallbackDone;
+    }
+
+    async function open(animate) {
         if (isOpen) return;
         isOpen = true;
-        view.hidden = false;
-        document.body.classList.add('map-active');
-        updateToggles();
+        const shown = swap(() => {
+            view.hidden = false;
+            document.body.classList.add('map-active');
+            updateToggles();
+        }, animate);
 
         try {
-            const L = await loadLeaflet();
+            const [L] = await Promise.all([loadLeaflet(), shown]);
             if (!isOpen) return;
             if (!located) hideNotice();
             if (map) map.invalidateSize();
@@ -143,13 +158,15 @@ function initMapView(photos) {
         }
     }
 
-    function close() {
+    function close(animate) {
         if (!isOpen) return;
         isOpen = false;
-        view.hidden = true;
-        document.body.classList.remove('map-active');
         map?.closePopup();
-        updateToggles();
+        swap(() => {
+            view.hidden = true;
+            document.body.classList.remove('map-active');
+            updateToggles();
+        }, animate);
     }
 
     function updateToggles() {
@@ -200,12 +217,15 @@ function initMapView(photos) {
             worldCopyJump: true,
             zoomControl: false,
             zoomSnap: 0.25,
-            zoomDelta: 0.5,
-            wheelPxPerZoomLevel: 120
+            // A whole level per button press or wheel notch, like other web maps.
+            zoomDelta: 1,
+            wheelPxPerZoomLevel: 75
         });
         map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
-        L.tileLayer(TILES, { layer: 'Base', attribution: ATTRIBUTION, maxNativeZoom: TILE_MAX_ZOOM }).addTo(map);
-        L.tileLayer(TILES, { layer: 'Reference', maxNativeZoom: TILE_MAX_ZOOM }).addTo(map);
+        // Tiles load once a zoom settles rather than at every step of its animation.
+        const tiles = { maxNativeZoom: TILE_MAX_ZOOM, updateWhenZooming: false, keepBuffer: 4 };
+        L.tileLayer(TILES, { ...tiles, layer: 'Base', attribution: ATTRIBUTION }).addTo(map);
+        L.tileLayer(TILES, { ...tiles, layer: 'Reference' }).addTo(map);
 
         const zoom = L.control.zoom({ position: 'topright', zoomInTitle: 'Zoom in', zoomOutTitle: 'Zoom out' }).addTo(map);
         const fit = L.DomUtil.create('a', 'map-fit', zoom.getContainer());
@@ -391,6 +411,9 @@ function initMapView(photos) {
         image.alt = '';
         image.draggable = false;
         image.decoding = 'async';
+        if (photo.preview !== photo.fallback) {
+            image.addEventListener('error', () => { image.src = photo.fallback; }, { once: true });
+        }
         image.src = photo.preview;
         return image;
     }
@@ -435,9 +458,12 @@ function initMapView(photos) {
         grid.querySelector('button')?.focus({ preventScroll: true });
     }
 
+    // The photo grows out of the thumbnail that was clicked.
     function show(photo, from) {
         from?.focus({ preventScroll: true });
-        photo.anchor.click();
+        const thumb = from?.querySelector('img');
+        const handled = !photo.anchor.dispatchEvent(new CustomEvent('photo-open', { cancelable: true, detail: { from: thumb } }));
+        if (!handled) photo.anchor.click();
     }
 
     function reducedMotion() {

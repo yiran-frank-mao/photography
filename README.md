@@ -34,6 +34,10 @@ Masonry uses columns at least 320 pixels wide (where space permits), capped at
 four columns on large displays. Justified rows grow with the gallery width to
 keep desktop previews large, while retaining smaller rows on phones.
 Every layout keeps the existing click-to-expand viewer and EXIF information.
+The viewer grows out of the clicked photo and shrinks back into it on close;
+inside it, the arrow keys or a sideways swipe move between photos, and a
+downward swipe or `Esc` closes it. Gallery photos fade in only once they are
+fully decoded, and with *reduce motion* enabled the viewer simply fades.
 Carousel navigation stops at the first and last images, shows a position counter,
 and adds navigation dots for galleries with 2–12 images.
 
@@ -68,6 +72,8 @@ Back button, to return.
 - Each photo is a small pin. Nearby photos share a pin with a count; clicking
   it zooms in until they separate, and photos taken at the same spot are
   listed in a popup.
+- Pins show the small files in `image_thumbs_loc`, falling back to the
+  gallery photo when a thumbnail is missing.
 - Clicking a photo opens it in the usual viewer, with its EXIF caption.
 - Locations are read when the map is first opened, downloading only the first
   128 KB of each full-size photo, where EXIF is stored. Photos without
@@ -96,6 +102,10 @@ To resize newly added source photos in `images/` into `images/fulls/` and `image
 npm run resize
 npm run optimize-thumbs
 ```
+
+Both also record each full-size photo's dimensions in `_data/photos.json`, which
+lets Masonry and Justified lay out photos before they download. If you add
+photos to `images/fulls/` by hand, refresh it with `npm run sizes`.
 
 Run the browser regression checks with `npm test`. They use an installed
 `/usr/bin/chromium`, a browser specified by `CHROMIUM_PATH`, or Playwright's

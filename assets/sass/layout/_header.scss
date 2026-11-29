@@ -108,7 +108,12 @@ body {
         }
     }
 
+    @media (prefers-reduced-motion: no-preference) {
+        animation: header-in 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) 0.1s backwards;
+    }
+
     @include breakpoint(small) {
+        animation-name: header-in-top;
         border-bottom: 1px solid var(--border);
         border-top: 0;
         inset: 0 0 auto 0;
@@ -155,5 +160,18 @@ body {
                 width: 1px;
             }
         }
+    }
+}
+
+// The header slides in from its edge of the screen as the page loads.
+@keyframes header-in {
+    from {
+        translate: 0 100%;
+    }
+}
+
+@keyframes header-in-top {
+    from {
+        translate: 0 -100%;
     }
 }

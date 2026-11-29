@@ -65,3 +65,57 @@
         }
     }
 }
+
+// As the page loads, tiles rise in a wave as placeholders, once laid out. Each
+// photo fades in over its placeholder once decoded; see initReveal() in main.js.
+html.js #main {
+    .thumb {
+        opacity: 0;
+        transition: background-color 0.6s ease-out;
+
+        &:not(.revealed) {
+            background-color: #2c2f33;
+        }
+
+        > .image > img {
+            opacity: 0;
+            transition: opacity 0.6s ease-out var(--reveal-delay, 0s), scale 0.35s ease;
+        }
+
+        &.revealed > .image > img {
+            opacity: 1;
+        }
+    }
+
+    // Shows everything anyway if the gallery script never runs.
+    &:not(.reveals) .thumb,
+    &:not(.reveals) .thumb > .image > img {
+        animation: tile-in 0.6s ease-out 3s forwards;
+    }
+
+    &.gallery-thumbnail .thumb,
+    &.gallery-ready .thumb {
+        animation: tile-in 0.6s ease-out calc(var(--i, 0) * 45ms) forwards;
+
+        @media (prefers-reduced-motion: no-preference) {
+            animation: tile-rise 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) calc(var(--i, 0) * 45ms) forwards;
+        }
+    }
+}
+
+@keyframes tile-in {
+    to {
+        opacity: 1;
+    }
+}
+
+@keyframes tile-rise {
+    from {
+        translate: 0 1.5rem;
+    }
+
+    to {
+        opacity: 1;
+        translate: none;
+    }
+}
