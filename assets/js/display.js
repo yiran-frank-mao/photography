@@ -290,7 +290,6 @@ function initDisplayMode(sources) {
 
     async function load(src) {
         const image = new Image();
-        image.decoding = 'async';
         const loaded = await new Promise(resolve => {
             image.onload = () => resolve(true);
             image.onerror = () => resolve(false);
@@ -325,8 +324,10 @@ function initDisplayMode(sources) {
         return photo;
     }
 
+    // Reuses the decoded photo unless it is still on screen: a fresh copy can be
+    // painted before it is decoded, leaving its tile blank for a moment.
     function imageFor(photo) {
-        const image = photo.image.parentNode ? photo.image.cloneNode(false) : photo.image;
+        const image = photo.image.isConnected ? photo.image.cloneNode(false) : photo.image;
         image.alt = '';
         image.draggable = false;
         image.className = '';
