@@ -29,7 +29,7 @@ layout: default
         {% if image.path contains 'fulls' %}
         {% assign photo_label = image.name | split: '.' | first | replace: '-', ' ' | replace: '_', ' ' %}
         {% assign photo_size = site.data.photos[image.name] %}
-        <article class="thumb">
+        <article class="thumb" style="--i: {{ photo_index | at_most: 12 }}">
             <a href="{{ site.baseurl }}{{ site.image_fulls_loc }}/{{ image.name }}" class="image" aria-label="View photo {{ photo_label }}"
                data-thumb="{{ site.baseurl }}{{ site.image_thumbs_loc }}/{{ image.name }}"
                {% if photo_size %}data-width="{{ photo_size.width }}" data-height="{{ photo_size.height }}"{% endif %}>

@@ -37,12 +37,17 @@ function onScreen(element) {
     return rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth;
 }
 
-// Photos fade in once decoded, so none paints half-downloaded. Photos that
-// arrive together on screen are staggered into a wave.
+// Photos fade in over their placeholders once decoded, so none paints
+// half-downloaded. Photos that arrive together on screen are staggered.
 function initReveal(main) {
     const stagger = 70;
     const maxDelay = 600;
     let revealAt = 0;
+    // Photos the CSS fallback already showed, because this script arrived late, stay shown.
+    const shown = Array.from(main.querySelectorAll('.thumb'), tile => {
+        const img = tile.querySelector('img');
+        return Boolean(img) && getComputedStyle(img).opacity !== '0';
+    });
     main.classList.add('reveals');
 
     function reveal(tile) {
@@ -58,9 +63,9 @@ function initReveal(main) {
         tile.classList.add('revealed');
     }
 
-    for (const tile of main.querySelectorAll('.thumb')) {
+    for (const [index, tile] of main.querySelectorAll('.thumb').entries()) {
         const img = tile.querySelector('img');
-        if (!img) {
+        if (!img || shown[index]) {
             reveal(tile);
             continue;
         }
@@ -394,8 +399,6 @@ function renderExifItems(caption, meta) {
 }
 
 const LIGHTBOX_NAME = 'lightbox-photo';
-// How long opening waits for the full photo before growing the gallery preview instead.
-const OPEN_WAIT = 250;
 const SWIPE_DISTANCE = 50;
 
 function canMorph() {
@@ -499,6 +502,7 @@ function initLightbox(main) {
     let origin = null;
     let originIndex = -1;
     let closing = false;
+    let opening = false;
     let motion = Promise.resolve();
     let swipe = null;
 
@@ -581,19 +585,17 @@ function initLightbox(main) {
         return motion;
     }
 
-    async function open(index, source) {
-        if (dialog.open || closing) return;
+    function open(index, source) {
+        if (dialog.open || closing || opening) return;
         const active = document.activeElement;
         returnFocus = active && active !== document.body ? active : anchors[index];
         currentIndex = wrap(index);
         const token = ++loadToken;
-        const photo = photoAt(currentIndex);
-        await Promise.race([photo.ready, wait(OPEN_WAIT)]);
-        if (token !== loadToken || dialog.open) return;
-
         origin = visible(source) ? source : null;
         originIndex = currentIndex;
+        opening = true;
         const show = () => {
+            opening = false;
             image.removeAttribute('src');
             render(currentIndex);
             dialog.showModal();
