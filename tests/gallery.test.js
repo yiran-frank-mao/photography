@@ -170,9 +170,9 @@ async function openGallery(
     await page.route('https://**', route => route.abort());
 
     page.metadataRequests = [];
-    await page.route(/\/photos\/images\/fulls\/\d+\.jpg$/, route => {
+    await page.route(/\/photos\/images\/fulls\/\d+\.jpg(\?exif=)?$/, route => {
         const request = route.request();
-        const index = Number(request.url().match(/(\d+)\.jpg$/)[1]);
+        const index = Number(request.url().match(/(\d+)\.jpg/)[1]);
         if (request.resourceType() !== 'fetch') return route.continue();
         page.metadataRequests.push({ index, range: request.headers().range });
         const gps = locations[index] || null;
@@ -559,6 +559,23 @@ test('the lightbox shows the gallery preview at the photo ratio while the full p
     assert.ok(Math.abs(preview.ratio - 0.5) < 0.01, 'the preview fills the photo-shaped box');
     release();
     await lightboxShows(page, '/fulls/0.jpg');
+});
+
+test('the lightbox reuses a photo the gallery already downloaded', async t => {
+    const page = await openGallery(t, 'Justified', sizes.length);
+    await page.waitForFunction(() => document.querySelector('#main .thumb img').complete);
+    const downloads = [];
+    page.on('request', request => {
+        if (/\/fulls\/0\.jpg$/.test(request.url())) downloads.push(request.resourceType());
+    });
+    await page.locator('#main .thumb a').first().click();
+    await lightboxShows(page, '/fulls/0.jpg');
+    await page.locator('#lightbox .lightbox-caption:not([hidden])').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('#lightbox').waitFor({ state: 'hidden' });
+    await page.locator('#main .thumb a').first().click();
+    await lightboxShows(page, '/fulls/0.jpg');
+    assert.deepEqual(downloads, [], 'reading EXIF does not make the photo download again');
 });
 
 // Display mode is settled once every row reaches both edges and no animation is running.

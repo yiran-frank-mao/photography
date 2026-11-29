@@ -229,12 +229,21 @@ async function readHead(response) {
     return bytes.buffer;
 }
 
+// Requests the EXIF block under its own URL: a partial response for the photo's
+// URL replaces the browser's cached copy, so the next <img> of that photo would
+// download the whole file again.
+function metadataUrl(src) {
+    const url = new URL(src, document.baseURI);
+    url.searchParams.set('exif', '');
+    return url.href;
+}
+
 export function readPhotoMetadata(src) {
     if (!src) return Promise.resolve(null);
     const cached = metadataCache.get(src);
     if (cached) return cached;
 
-    const request = fetch(src, {
+    const request = fetch(metadataUrl(src), {
         headers: { Range: `bytes=0-${HEAD_BYTES - 1}` },
         cache: 'no-store',
         signal: AbortSignal.timeout(10000)
