@@ -32,6 +32,60 @@ function initPanels() {
     }
 }
 
+function onScreen(element) {
+    const rect = element.getBoundingClientRect();
+    return rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth;
+}
+
+// Photos fade in once decoded, so none paints half-downloaded. Photos that
+// arrive together on screen are staggered into a wave.
+function initReveal(main) {
+    const stagger = 70;
+    const maxDelay = 600;
+    let revealAt = 0;
+    main.classList.add('reveals');
+
+    function reveal(tile) {
+        if (tile.classList.contains('revealed')) return;
+        let delay = 0;
+        if (!reducedMotion() && onScreen(tile)) {
+            const now = performance.now();
+            revealAt = Math.max(revealAt, now);
+            delay = Math.min(revealAt - now, maxDelay);
+            revealAt += stagger;
+        }
+        tile.style.setProperty('--reveal-delay', `${Math.round(delay)}ms`);
+        tile.classList.add('revealed');
+    }
+
+    for (const tile of main.querySelectorAll('.thumb')) {
+        const img = tile.querySelector('img');
+        if (!img) {
+            reveal(tile);
+            continue;
+        }
+        // The frame after decoding, so the layout pass queued by the load event runs first.
+        const show = () => img.decode().catch(() => {}).then(() => window.requestAnimationFrame(() => reveal(tile)));
+        if (img.complete) {
+            show();
+        } else {
+            img.addEventListener('load', show, { once: true });
+            img.addEventListener('error', () => reveal(tile), { once: true });
+        }
+    }
+}
+
+// Full photo sizes come from _data/photos.json, so tiles are placed before photos download.
+function photoRatio(anchor) {
+    const img = anchor?.querySelector('img');
+    if (img?.naturalWidth && img.naturalHeight && img.currentSrc === anchor.href) {
+        return img.naturalWidth / img.naturalHeight;
+    }
+    const width = Number(anchor?.dataset.width);
+    const height = Number(anchor?.dataset.height);
+    return width > 0 && height > 0 ? width / height : 0;
+}
+
 function initGalleryLayout(main) {
     const galleryLayout = main.dataset.layout || 'thumbnail';
     if (galleryLayout === 'thumbnail') return;
@@ -54,8 +108,9 @@ function initGalleryLayout(main) {
             pending = false;
             const width = main.clientWidth;
             if (!width) return;
+            const animate = width === previousWidth && !reducedMotion();
             previousWidth = width;
-            layoutTiles(main, tiles, width, galleryLayout);
+            layoutTiles(main, tiles, width, galleryLayout, animate);
         });
     }
 
@@ -73,22 +128,37 @@ function initGalleryLayout(main) {
     scheduleLayout();
 }
 
-function layoutTiles(main, tileElements, width, galleryLayout) {
+const tileBoxes = new WeakMap();
+
+function layoutTiles(main, tileElements, width, galleryLayout, animate = false) {
     const tiles = tileElements.map(element => {
         const img = element.querySelector('img');
-        const ratio = img && img.naturalWidth && img.naturalHeight
-            ? img.naturalWidth / img.naturalHeight
-            : 1.5;
+        const natural = img?.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : 0;
+        const ratio = natural || photoRatio(element.querySelector('a.image')) || 1.5;
         return { element, ratio };
     });
 
+    // A photo already on show glides to its new place instead of jumping.
     const place = (tile, left, top, tileWidth, height) => {
-        Object.assign(tile.element.style, {
+        const { element } = tile;
+        const before = tileBoxes.get(element);
+        tileBoxes.set(element, { left, top, width: tileWidth, height });
+        Object.assign(element.style, {
             left: `${left}px`,
             top: `${top}px`,
             width: `${tileWidth}px`,
             height: `${height}px`
         });
+        if (!animate || !before || !element.classList.contains('revealed') || !onScreen(element)) return;
+        const dx = before.left + before.width / 2 - (left + tileWidth / 2);
+        const dy = before.top + before.height / 2 - (top + height / 2);
+        const sx = before.width / tileWidth;
+        const sy = before.height / height;
+        if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && Math.abs(sx - 1) < 0.01 && Math.abs(sy - 1) < 0.01) return;
+        element.animate(
+            [{ transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})` }, { transform: 'none' }],
+            { duration: 450, easing: 'cubic-bezier(0.2, 0, 0, 1)' }
+        );
     };
 
     if (galleryLayout === 'masonry') {
@@ -323,6 +393,54 @@ function renderExifItems(caption, meta) {
     caption.hidden = false;
 }
 
+const LIGHTBOX_NAME = 'lightbox-photo';
+// How long opening waits for the full photo before growing the gallery preview instead.
+const OPEN_WAIT = 250;
+const SWIPE_DISTANCE = 50;
+
+function canMorph() {
+    return typeof document.startViewTransition === 'function' && !reducedMotion();
+}
+
+function wait(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function visible(element) {
+    if (!element?.isConnected) return false;
+    const rect = element.getBoundingClientRect();
+    if (!rect.width || !rect.height || !onScreen(element)) return false;
+    return element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+}
+
+let supportsDisplayTransition;
+function canTransitionDisplay() {
+    if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
+    if (!window.CSS?.supports?.('transition-behavior', 'allow-discrete')) return (supportsDisplayTransition = false);
+    const probe = document.createElement('div');
+    probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+    document.body.append(probe);
+    getComputedStyle(probe).display;
+    probe.style.display = 'none';
+    supportsDisplayTransition = getComputedStyle(probe).display === 'block';
+    probe.remove();
+    return supportsDisplayTransition;
+}
+
+// Firefox and Safari can't keep a closing dialog in the top layer, so it fades out before closing.
+async function closeTopLayer(dialog) {
+    if (!(window.CSS?.supports?.('overlay', 'auto') && canTransitionDisplay())) {
+        dialog.setAttribute('data-closing', '');
+        const animations = dialog.getAnimations({ subtree: true });
+        if (animations.length) {
+            await Promise.race([Promise.allSettled(animations.map(animation => animation.finished)), wait(500)]);
+        }
+        if (!dialog.hasAttribute('data-closing')) return;
+        dialog.removeAttribute('data-closing');
+    }
+    dialog.close();
+}
+
 function initLightbox(main) {
     const anchors = Array.from(main.querySelectorAll('.thumb > a.image'));
     if (!anchors.length) return;
@@ -346,7 +464,6 @@ function initLightbox(main) {
 
     const image = document.createElement('img');
     image.className = 'lightbox-img';
-    image.decoding = 'async';
 
     const caption = document.createElement('figcaption');
     caption.className = 'lightbox-caption';
@@ -374,72 +491,222 @@ function initLightbox(main) {
     dialog.append(frame);
     document.body.append(dialog);
 
+    // Decoded full photos for the current photo and its neighbours.
+    const photos = new Map();
     let currentIndex = 0;
     let loadToken = 0;
     let returnFocus = null;
+    let origin = null;
+    let originIndex = -1;
+    let closing = false;
+    let motion = Promise.resolve();
+    let swipe = null;
 
-    async function showAt(nextIndex) {
-        currentIndex = (nextIndex + anchors.length) % anchors.length;
-        const anchor = anchors[currentIndex];
-        const thumbImg = anchor.querySelector('img');
-        const src = anchor.href;
-        const token = ++loadToken;
+    const wrap = index => (index + anchors.length) % anchors.length;
 
-        dialog.classList.add('is-loading');
-        caption.hidden = true;
-        caption.replaceChildren();
-
-        const exifPromise = readPhotoMetadata(src);
-        const preload = new Image();
-        preload.decoding = 'async';
-        preload.src = src;
-        await preload.decode().catch(() => {});
-        if (token !== loadToken) return;
-
-        image.alt = thumbImg?.alt || 'Photo';
-        image.src = src;
-        dialog.classList.remove('is-loading');
-
-        const meta = await exifPromise;
-        if (token !== loadToken) return;
-        renderExifItems(caption, meta);
+    function photoAt(index) {
+        const src = anchors[index].href;
+        let photo = photos.get(src);
+        if (!photo) {
+            const preload = new Image();
+            preload.src = src;
+            photo = { image: preload, loaded: false };
+            photo.ready = preload.decode().then(() => { photo.loaded = true; }, () => {});
+            photos.set(src, photo);
+        }
+        return photo;
     }
 
-    function openFrom(index, invoker) {
+    function prefetch() {
+        const keep = new Set([-1, 0, 1].map(delta => anchors[wrap(currentIndex + delta)].href));
+        for (const src of photos.keys()) {
+            if (!keep.has(src)) photos.delete(src);
+        }
+        for (const delta of [1, -1]) photoAt(wrap(currentIndex + delta));
+    }
+
+    function ratioAt(index) {
+        const photo = photos.get(anchors[index].href);
+        if (photo?.image.naturalWidth) return photo.image.naturalWidth / photo.image.naturalHeight;
+        return photoRatio(anchors[index]) || 1.5;
+    }
+
+    // Shows the full photo if it is ready, else the gallery's preview of it while it loads.
+    function render(index) {
+        const anchor = anchors[index];
+        const thumb = anchor.querySelector('img');
+        const full = photoAt(index).loaded;
+        const preview = !full && thumb?.complete && thumb.naturalWidth ? thumb.currentSrc : '';
+        figure.style.setProperty('--ratio', String(ratioAt(index)));
+        image.alt = thumb?.alt || 'Photo';
+        if (full) image.src = anchor.href;
+        else if (preview) image.src = preview;
+        image.classList.toggle('is-pending', !full && !preview);
+        dialog.classList.toggle('is-loading', !full);
+    }
+
+    async function complete(index, token) {
+        const photo = photoAt(index);
+        await Promise.all([photo.ready, motion]);
+        if (token !== loadToken || !dialog.open) return;
+        if (photo.image.naturalWidth) figure.style.setProperty('--ratio', String(ratioAt(index)));
+        image.src = anchors[index].href;
+        image.classList.remove('is-pending');
+        dialog.classList.remove('is-loading');
+        prefetch();
+    }
+
+    function describe(index, token) {
+        caption.hidden = true;
+        caption.replaceChildren();
+        Promise.all([readPhotoMetadata(anchors[index].href), motion]).then(([meta]) => {
+            if (token === loadToken) renderExifItems(caption, meta);
+        });
+    }
+
+    // Morphs `from` into the element returned by `update`.
+    function morph(from, update) {
+        let to = null;
+        from.style.viewTransitionName = LIGHTBOX_NAME;
+        const transition = document.startViewTransition(() => {
+            from.style.viewTransitionName = '';
+            to = update();
+            if (to) to.style.viewTransitionName = LIGHTBOX_NAME;
+        });
+        const done = () => {
+            if (to) to.style.viewTransitionName = '';
+        };
+        transition.ready.catch(() => {});
+        motion = transition.finished.then(done, done);
+        return motion;
+    }
+
+    async function open(index, source) {
+        if (dialog.open || closing) return;
         const active = document.activeElement;
-        returnFocus = active && active !== document.body ? active : invoker;
-        if (!dialog.open) {
+        returnFocus = active && active !== document.body ? active : anchors[index];
+        currentIndex = wrap(index);
+        const token = ++loadToken;
+        const photo = photoAt(currentIndex);
+        await Promise.race([photo.ready, wait(OPEN_WAIT)]);
+        if (token !== loadToken || dialog.open) return;
+
+        origin = visible(source) ? source : null;
+        originIndex = currentIndex;
+        const show = () => {
             image.removeAttribute('src');
+            render(currentIndex);
             dialog.showModal();
             document.body.classList.add('modal-active');
+            return image;
+        };
+        dialog.classList.toggle('morph', Boolean(origin) && canMorph());
+        if (dialog.classList.contains('morph')) {
+            morph(origin, show);
+        } else {
+            motion = Promise.resolve();
+            show();
         }
-        showAt(index);
+        describe(currentIndex, token);
+        complete(currentIndex, token);
+    }
+
+    function go(delta) {
+        if (!dialog.open || closing || anchors.length <= 1) return;
+        currentIndex = wrap(currentIndex + delta);
+        const token = ++loadToken;
+        motion = Promise.resolve();
+        render(currentIndex);
+        image.animate(
+            reducedMotion()
+                ? [{ opacity: 0 }, { opacity: 1 }]
+                : [{ opacity: 0, translate: `${delta * 1.5}rem 0` }, { opacity: 1, translate: '0 0' }],
+            { duration: 260, easing: 'cubic-bezier(0.2, 0, 0, 1)' }
+        );
+        describe(currentIndex, token);
+        complete(currentIndex, token);
+    }
+
+    // The photo shrinks back into the thumbnail it came from, if that is still on screen.
+    function closeTarget() {
+        if (originIndex === currentIndex && visible(origin)) return origin;
+        const thumb = anchors[currentIndex].querySelector('img');
+        return visible(thumb) ? thumb : null;
+    }
+
+    function close() {
+        if (!dialog.open || closing) return;
+        closing = true;
+        loadToken++;
+        const target = closeTarget();
+        if (target && canMorph() && !image.classList.contains('is-pending')) {
+            dialog.classList.add('morph');
+            morph(image, () => {
+                dialog.close();
+                return target;
+            });
+        } else {
+            dialog.classList.remove('morph');
+            closeTopLayer(dialog);
+        }
     }
 
     anchors.forEach((anchor, index) => {
         anchor.addEventListener('click', event => {
             if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
             event.preventDefault();
-            openFrom(index, anchor);
+            open(index, anchor.querySelector('img'));
+        });
+        // Lets the map open a photo so it grows out of the map pin.
+        anchor.addEventListener('photo-open', event => {
+            event.preventDefault();
+            open(index, event.detail?.from);
         });
     });
 
-    prevButton.addEventListener('click', () => showAt(currentIndex - 1));
-    nextButton.addEventListener('click', () => showAt(currentIndex + 1));
-    closeButton.addEventListener('click', () => dialog.close());
+    prevButton.addEventListener('click', () => go(-1));
+    nextButton.addEventListener('click', () => go(1));
+    closeButton.addEventListener('click', close);
 
     document.addEventListener('keydown', event => {
         if (!dialog.open || anchors.length <= 1) return;
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
             event.preventDefault();
             event.stopPropagation();
-            showAt(currentIndex + (event.key === 'ArrowLeft' ? -1 : 1));
+            go(event.key === 'ArrowLeft' ? -1 : 1);
         }
     });
 
+    // Escape and light dismiss animate too, when the browser lets the close be delayed.
+    dialog.addEventListener('cancel', event => {
+        if (!event.cancelable) return;
+        event.preventDefault();
+        close();
+    });
+
+    frame.addEventListener('pointerdown', event => {
+        swipe = event.pointerType !== 'mouse' && event.isPrimary
+            ? { x: event.clientX, y: event.clientY, id: event.pointerId }
+            : null;
+    });
+    frame.addEventListener('pointerup', event => {
+        if (!swipe || event.pointerId !== swipe.id) return;
+        const dx = event.clientX - swipe.x;
+        const dy = event.clientY - swipe.y;
+        swipe = null;
+        if (Math.abs(dx) > SWIPE_DISTANCE && Math.abs(dx) > Math.abs(dy) * 1.5) go(dx < 0 ? 1 : -1);
+        else if (dy > SWIPE_DISTANCE * 2 && dy > Math.abs(dx) * 1.5) close();
+    });
+    frame.addEventListener('pointercancel', () => { swipe = null; });
+
     dialog.addEventListener('close', () => {
         loadToken++;
+        closing = false;
+        origin = null;
+        dialog.removeAttribute('data-closing');
+        dialog.classList.remove('is-loading');
         document.body.classList.remove('modal-active');
+        photos.clear();
         if (returnFocus?.isConnected) {
             returnFocus.focus({ preventScroll: true });
         }
@@ -451,5 +718,6 @@ const main = document.getElementById('main');
 initPanels();
 if (main) {
     initGalleryLayout(main);
+    initReveal(main);
     initLightbox(main);
 }

@@ -7,27 +7,88 @@ dialog.lightbox {
     margin: auto;
     max-height: calc(100dvh - 2rem);
     max-width: calc(100vw - 2rem);
+    opacity: 0;
     overflow: visible;
     overscroll-behavior: contain;
     padding: 0;
+    transition-duration: 0.25s;
+    transition-property: opacity, scale, display, overlay;
+    transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition-behavior: allow-discrete;
+
+    @media (prefers-reduced-motion: no-preference) {
+        scale: 0.96;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        transition-duration: 0.12s;
+    }
 
     &::backdrop {
         backdrop-filter: blur(8px);
         background: rgb(16 18 20 / 0.8);
+        opacity: 0;
         overflow: hidden;
         overscroll-behavior: contain;
+        transition-duration: 0.25s;
+        transition-property: opacity, display, overlay;
+        transition-timing-function: ease-out;
+        transition-behavior: allow-discrete;
     }
 
-    @media (prefers-reduced-motion: no-preference) {
+    &[open]:where(:not([data-closing])) {
         opacity: 1;
-        scale: 1;
-        transition: opacity 0.22s ease, scale 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
-            overlay 0.22s allow-discrete, display 0.22s allow-discrete;
 
         @starting-style {
             opacity: 0;
-            scale: 0.96;
         }
+
+        @media (prefers-reduced-motion: no-preference) {
+            scale: 1;
+
+            @starting-style {
+                scale: 0.96;
+            }
+        }
+
+        &::backdrop {
+            opacity: 1;
+
+            @starting-style {
+                opacity: 0;
+            }
+        }
+    }
+
+    // A view transition morphs the photo and cross-fades everything else.
+    &.morph,
+    &.morph::backdrop {
+        transition: none;
+    }
+}
+
+::view-transition-group(lightbox-photo) {
+    animation-duration: 0.42s;
+    animation-timing-function: cubic-bezier(0.2, 0, 0, 1);
+}
+
+// The thumbnail is often cropped differently from the photo; fill the box as both do.
+::view-transition-old(lightbox-photo),
+::view-transition-new(lightbox-photo) {
+    height: 100%;
+    object-fit: cover;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+    animation-duration: 0.3s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    ::view-transition-group(*),
+    ::view-transition-old(*),
+    ::view-transition-new(*) {
+        animation: none !important;
     }
 }
 
@@ -42,30 +103,28 @@ dialog.lightbox {
     min-width: min(16rem, calc(100vw - 2rem));
     overflow: hidden;
     position: relative;
+    touch-action: pinch-zoom;
 }
 
 .lightbox-figure {
+    --ratio: 1.5;
     display: grid;
     margin: 0;
     place-items: center;
     position: relative;
 }
 
+// Sized from the photo's ratio, so the preview shown while it loads fills the same box.
 .lightbox-img {
+    aspect-ratio: var(--ratio);
     display: block;
     height: auto;
-    max-height: calc(100dvh - 3rem);
-    max-width: calc(100vw - 3rem);
-    object-fit: contain;
+    object-fit: cover;
     transition: opacity 0.2s ease;
-    width: auto;
+    width: min(100vw - 3rem, (100dvh - 3rem) * var(--ratio));
 
-    .lightbox.is-loading & {
-        opacity: 0.2;
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-        transition: none;
+    &.is-pending {
+        opacity: 0;
     }
 }
 
@@ -77,11 +136,14 @@ dialog.lightbox {
     opacity: 0;
     pointer-events: none;
     position: absolute;
+    transition: opacity 0.2s ease;
     translate: -50% -50%;
     width: 2rem;
+    z-index: 1;
 
     .lightbox.is-loading & {
         opacity: 0.45;
+        transition-delay: 0.3s;
     }
 }
 
@@ -178,8 +240,7 @@ dialog.lightbox {
 
 @include breakpoint(small) {
     .lightbox-img {
-        max-height: calc(100dvh - 1.5rem);
-        max-width: calc(100vw - 1.5rem);
+        width: min(100vw - 1.5rem, (100dvh - 1.5rem) * var(--ratio));
     }
 
     .lightbox-caption {
