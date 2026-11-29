@@ -8,6 +8,7 @@
     "watch": "node scripts/build.mjs --watch",
     "resize": "node scripts/resize-images.mjs",
     "optimize-thumbs": "node scripts/resize-images.mjs --recompress-thumbs",
+    "sizes": "node scripts/resize-images.mjs --sizes",
     "test": "node --test tests/gallery.test.js"
   },
   "repository": {
