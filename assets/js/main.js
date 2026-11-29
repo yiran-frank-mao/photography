@@ -539,8 +539,9 @@ function initLightbox(main) {
     function render(index) {
         const anchor = anchors[index];
         const thumb = anchor.querySelector('img');
-        const full = photoAt(index).loaded;
-        const preview = !full && thumb?.complete && thumb.naturalWidth ? thumb.currentSrc : '';
+        const shown = Boolean(thumb?.complete && thumb.naturalWidth);
+        const full = photoAt(index).loaded || (shown && thumb.currentSrc === anchor.href);
+        const preview = !full && shown ? thumb.currentSrc : '';
         figure.style.setProperty('--ratio', String(ratioAt(index)));
         image.alt = thumb?.alt || 'Photo';
         if (full) image.src = anchor.href;
