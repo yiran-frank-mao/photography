@@ -206,7 +206,7 @@ function initMapView(photos) {
             zoomSnap: 0.25,
             // A whole level per button press or wheel notch, like other web maps.
             zoomDelta: 1,
-            wheelPxPerZoomLevel: 60
+            wheelPxPerZoomLevel: 75
         });
         map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
         // Tiles load once a zoom settles rather than at every step of its animation.
