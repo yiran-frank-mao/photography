@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -18,9 +18,15 @@ let browser;
 let server;
 let origin;
 
-async function render(layout, count = sizes.length, missing = false) {
+async function render(layout, count = sizes.length, missing = false, sized = false) {
     const config = await readFile(path.join(root, '_config.yml'), 'utf8');
     const site = {
+        data: sized ? {
+            photos: Object.fromEntries(Array.from({ length: count }, (_, i) => {
+                const [width, height] = sizes[i % sizes.length];
+                return [`${i}.jpg`, { width, height }];
+            }))
+        } : {},
         gallery_layout: layout === 'configured' ? config.match(/^gallery_layout:\s*(.*)$/m)[1] : layout,
         title: 'Gallery test',
         header: { title: 'Shots', subtitle: 'by Test' },
@@ -47,7 +53,8 @@ before(async () => {
                 response.end(await render(
                     url.searchParams.has('layout') ? url.searchParams.get('layout') : undefined,
                     Number(url.searchParams.get('count') ?? sizes.length),
-                    url.searchParams.has('missing')
+                    url.searchParams.has('missing'),
+                    url.searchParams.has('sized')
                 ));
                 return;
             }
@@ -437,6 +444,123 @@ test('native <dialog> lightbox, About drawer, and XSS-safe EXIF captions work ac
     }
 });
 
+test('every full-size photo has its size recorded for the gallery layout', async () => {
+    const { default: sharp } = await import('sharp');
+    const recorded = JSON.parse(await readFile(path.join(root, '_data/photos.json'), 'utf8'));
+    const names = (await readdir(path.join(root, 'images/fulls'))).filter(name => /\.(jpe?g|png|webp|avif|tiff?)$/i.test(name)).sort();
+    assert.deepEqual(Object.keys(recorded).sort(), names, 'run `npm run sizes` after adding photos');
+    for (const name of names) {
+        const metadata = await sharp(path.join(root, 'images/fulls', name)).metadata();
+        const { width, height } = metadata.autoOrient || metadata;
+        assert.deepEqual(recorded[name], { width, height }, name);
+    }
+});
+
+test('recorded sizes place tiles before photos load, and photos fade in only once decoded', async t => {
+    const page = await browser.newPage({ viewport: { width: 1100, height: 800 }, reducedMotion: 'no-preference' });
+    t.after(() => page.close());
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    t.after(() => assert.deepEqual(errors, [], 'no browser errors'));
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route(/\/photos\/images\/fulls\/\d+\.jpg$/, async route => {
+        await held;
+        await route.continue();
+    });
+
+    await page.goto(`${origin}/?layout=Justified&count=${sizes.length}&sized`, { waitUntil: 'domcontentloaded' });
+    assert.equal(await page.evaluate(() => document.documentElement.classList.contains('js')), true);
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('#main .thumb')).every(tile => tile.style.width));
+    const boxes = () => page.locator('#main .thumb').evaluateAll(tiles => tiles.map(tile => ({
+        left: tile.offsetLeft, top: tile.offsetTop, width: tile.offsetWidth, height: tile.offsetHeight
+    })));
+    const placed = await boxes();
+    placed.forEach((box, i) => assert.ok(Math.abs(box.width / box.height - sizes[i][0] / sizes[i][1]) < 0.03, `tile ${i} has its photo's ratio`));
+    const waiting = await page.locator('#main .thumb').evaluateAll(tiles => tiles.map(tile => ({
+        revealed: tile.classList.contains('revealed'),
+        photo: getComputedStyle(tile.querySelector('img')).opacity,
+        placeholder: getComputedStyle(tile).backgroundColor
+    })));
+    assert.ok(waiting.every(tile => !tile.revealed && tile.photo === '0'), 'photos stay hidden while downloading');
+    assert.ok(waiting.every(tile => tile.placeholder !== 'rgba(0, 0, 0, 0)'), 'tiles show placeholders meanwhile');
+
+    release();
+    await page.waitForFunction(count => document.querySelectorAll('#main .thumb.revealed').length === count, sizes.length);
+    const delays = await page.locator('#main .thumb').evaluateAll(tiles => tiles.map(tile => parseFloat(tile.style.getPropertyValue('--reveal-delay'))));
+    assert.ok(delays.some(delay => delay > 0), 'photos arriving together fade in one after another');
+    assert.deepEqual(await boxes(), placed, 'no tile moves once its photo arrives');
+});
+
+test('the lightbox grows out of the clicked photo and shrinks back into it', async t => {
+    const page = await openGallery(t, 'Justified', sizes.length, { reducedMotion: 'no-preference' });
+    // Ignores endless animations such as the loading spinner.
+    const settled = () => page.waitForFunction(() => document.getAnimations()
+        .every(animation => animation.playState !== 'running' || animation.effect.getTiming().iterations === Infinity));
+    const morphing = () => page.waitForFunction(() => document.getAnimations()
+        .some(animation => animation.effect?.pseudoElement === '::view-transition-group(lightbox-photo)'));
+    await page.waitForFunction(count => document.querySelectorAll('#main .thumb.revealed').length === count, sizes.length);
+    await settled();
+
+    await page.locator('#main .thumb a').nth(1).click();
+    await morphing();
+    await lightboxShows(page, '/1.jpg');
+    await settled();
+    await page.getByRole('button', { name: 'Next photo' }).click();
+    await lightboxShows(page, '/2.jpg');
+    await settled();
+    await page.keyboard.press('Escape');
+    await morphing();
+    await page.waitForFunction(() => !document.getElementById('lightbox').open);
+    await settled();
+    assert.equal(await page.evaluate(() => document.querySelectorAll('[style*="view-transition-name"]').length), 0,
+        'no element keeps a view transition name');
+    assert.equal(await page.locator('#main .thumb a').nth(1).evaluate(anchor => anchor === document.activeElement), true,
+        'focus returns to the photo that opened the viewer');
+});
+
+test('the lightbox opens without motion when motion is reduced', async t => {
+    const page = await openGallery(t, 'Masonry');
+    await page.evaluate(() => {
+        window.transitions = 0;
+        const start = document.startViewTransition.bind(document);
+        document.startViewTransition = update => {
+            window.transitions++;
+            return start(update);
+        };
+    });
+    await page.locator('#main .thumb a').first().click();
+    await lightboxShows(page, '/0.jpg');
+    await page.keyboard.press('ArrowRight');
+    await lightboxShows(page, '/1.jpg');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.getElementById('lightbox').open);
+    assert.equal(await page.evaluate(() => window.transitions), 0);
+});
+
+test('the lightbox shows the gallery preview at the photo ratio while the full photo loads', async t => {
+    const page = await openGallery(t, 'Thumbnail', sizes.length, { query: { sized: '' } });
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route(/\/photos\/images\/fulls\/0\.jpg$/, async route => {
+        if (route.request().resourceType() === 'fetch') return route.fallback();
+        await held;
+        return route.fallback();
+    });
+    await page.locator('#main .thumb a').first().click();
+    await page.waitForFunction(() => document.getElementById('lightbox').open);
+    const preview = await page.evaluate(() => {
+        const dialog = document.getElementById('lightbox');
+        const box = dialog.querySelector('.lightbox-img').getBoundingClientRect();
+        return { src: dialog.querySelector('.lightbox-img').getAttribute('src'), loading: dialog.classList.contains('is-loading'), ratio: box.width / box.height };
+    });
+    assert.match(preview.src, /\/thumbs\/0\.jpg$/);
+    assert.equal(preview.loading, true);
+    assert.ok(Math.abs(preview.ratio - 0.5) < 0.01, 'the preview fills the photo-shaped box');
+    release();
+    await lightboxShows(page, '/fulls/0.jpg');
+});
+
 // Display mode is settled once every row reaches both edges and no animation is running.
 function displaySettled() {
     const stage = document.querySelector('.display-stage').getBoundingClientRect();
@@ -547,6 +671,7 @@ test('Display mode shifts tiles in alternating directions without repeating on-s
     await page.getByRole('link', { name: 'Display' }).click();
     let state = await displayState(page);
     assertDisplayFills(state, count, { uncropped: true });
+    assert.equal(await page.locator('#display img[decoding="async"]').count(), 0, 'decoded photos paint at once');
     for (const shifted of [0, 1]) {
         const before = state.rows.map(row => row.tiles.map(tile => tile.images.map(image => image.path).join('+')));
         await page.keyboard.press('ArrowRight');
@@ -669,7 +794,7 @@ test('Map view places photos by their GPS metadata and opens them in the native 
     await page.waitForFunction(() => document.querySelectorAll('.map-marker').length === 3);
     const bounds = await map.boundingBox();
     const pins = await mapPins(page);
-    const [tokyo, sydney, auckland] = [0, 2, 5].map(i => pins.find(pin => pin.photo === `/photos/images/fulls/${i}.jpg`));
+    const [tokyo, sydney, auckland] = [0, 2, 5].map(i => pins.find(pin => pin.photo === `/photos/images/thumbs/${i}.jpg`));
     assert.equal(sydney.count, 2, 'photos taken at the same spot share a pin');
     assert.equal(tokyo.count + auckland.count, 2);
     assert.ok(tokyo.bottom < sydney.bottom && tokyo.left < sydney.left && auckland.left > sydney.left && auckland.bottom > sydney.bottom,
@@ -679,7 +804,7 @@ test('Map view places photos by their GPS metadata and opens them in the native 
             'the map frames every located photo');
     }
 
-    await page.locator('.map-marker', { has: page.locator('img[src$="/fulls/0.jpg"]') }).click();
+    await page.locator('.map-marker', { has: page.locator('img[src$="/thumbs/0.jpg"]') }).click();
     await lightboxShows(page, '/0.jpg');
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.body.classList.contains('modal-active'));
@@ -729,7 +854,7 @@ test('Map view opens from a link and handles missing locations and galleries', a
     await page.getByRole('link', { name: 'Map' }).click();
     await page.waitForFunction(() => /^1 photo/i.test(document.querySelector('.map-status').textContent));
     assert.match(await page.locator('.map-status').textContent(), /6 without location/i);
-    assert.deepEqual((await mapPins(page)).map(pin => pin.photo), ['/photos/images/thumbs/3.jpg'], 'pins reuse the gallery image');
+    assert.deepEqual((await mapPins(page)).map(pin => pin.photo), ['/photos/images/thumbs/3.jpg'], 'pins use the small thumbnails');
 
     page = await openGallery(t, 'Justified', sizes.length, { locations: { 0: mapLocations[0] }, includeCameraExif: false });
     await page.route('**/assets/js/leaflet.js', route => route.abort());
@@ -744,6 +869,16 @@ test('Map view opens from a link and handles missing locations and galleries', a
 
     page = await openGallery(t, 'Thumbnail', 0, { includeCameraExif: false });
     assert.equal(await page.getByRole('link', { name: 'Map' }).count(), 0);
+});
+
+test('map pins fall back to the gallery photo when a thumbnail is missing', async t => {
+    const page = await openGallery(t, 'Justified', sizes.length, { locations: { 0: mapLocations[0] }, includeCameraExif: false });
+    await page.route(/\/photos\/images\/thumbs\/\d+\.jpg$/, route => route.fulfill({ status: 404 }));
+    await page.getByRole('link', { name: 'Map' }).click();
+    await page.waitForFunction(() => {
+        const img = document.querySelector('.map-marker img');
+        return img?.src.endsWith('/fulls/0.jpg') && img.complete && img.naturalWidth > 0;
+    });
 });
 
 test('The header keeps every button beside the title on phones', async t => {
