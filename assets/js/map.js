@@ -63,9 +63,9 @@ function initMapView(photos) {
         });
     }
 
-    window.addEventListener('popstate', sync);
-    window.addEventListener('hashchange', sync);
-    sync();
+    window.addEventListener('popstate', () => sync(true));
+    window.addEventListener('hashchange', () => sync(true));
+    sync(false);
 
     function build() {
         view = document.createElement('section');
@@ -103,7 +103,7 @@ function initMapView(photos) {
 
     function enter() {
         if (location.hash !== '#map') history.pushState({ mapView: true }, '', '#map');
-        open();
+        open(true);
     }
 
     function leave() {
@@ -114,23 +114,34 @@ function initMapView(photos) {
         if (location.hash === '#map') {
             history.replaceState(null, '', location.pathname + location.search);
         }
-        close();
+        close(true);
     }
 
-    function sync() {
-        if (location.hash === '#map') open();
-        else close();
+    function sync(animate) {
+        if (location.hash === '#map') open(animate);
+        else close(animate);
     }
 
-    async function open() {
+    // Cross-fades between the gallery and the map; resolves once the swap is in the DOM.
+    function swap(update, animate) {
+        if (!animate || reducedMotion() || !document.startViewTransition || document.visibilityState !== 'visible') {
+            update();
+            return Promise.resolve();
+        }
+        return document.startViewTransition(update).updateCallbackDone;
+    }
+
+    async function open(animate) {
         if (isOpen) return;
         isOpen = true;
-        view.hidden = false;
-        document.body.classList.add('map-active');
-        updateToggles();
+        const shown = swap(() => {
+            view.hidden = false;
+            document.body.classList.add('map-active');
+            updateToggles();
+        }, animate);
 
         try {
-            const L = await loadLeaflet();
+            const [L] = await Promise.all([loadLeaflet(), shown]);
             if (!isOpen) return;
             if (!located) hideNotice();
             if (map) map.invalidateSize();
@@ -147,13 +158,15 @@ function initMapView(photos) {
         }
     }
 
-    function close() {
+    function close(animate) {
         if (!isOpen) return;
         isOpen = false;
-        view.hidden = true;
-        document.body.classList.remove('map-active');
         map?.closePopup();
-        updateToggles();
+        swap(() => {
+            view.hidden = true;
+            document.body.classList.remove('map-active');
+            updateToggles();
+        }, animate);
     }
 
     function updateToggles() {

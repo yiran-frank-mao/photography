@@ -898,6 +898,24 @@ test('map pins fall back to the gallery photo when a thumbnail is missing', asyn
     });
 });
 
+test('switching between the gallery and the map cross-fades', async t => {
+    const page = await openGallery(t, 'Justified', sizes.length, { reducedMotion: 'no-preference', locations: { 0: mapLocations[0] } });
+    const fading = () => page.waitForFunction(() => document.getAnimations()
+        .some(animation => String(animation.effect?.pseudoElement).startsWith('::view-transition')), null, { timeout: 1000 })
+        .then(() => true, () => false);
+    await page.getByRole('link', { name: 'Map' }).click();
+    assert.equal(await fading(), true, 'the gallery fades into the map');
+    await page.locator('.map-marker').waitFor();
+    const canvas = await page.locator('.leaflet-container').boundingBox();
+    assert.ok(canvas.width > 1000 && canvas.height > 600, 'the map is sized after the fade');
+    await page.waitForFunction(() => !document.getAnimations()
+        .some(animation => String(animation.effect?.pseudoElement).startsWith('::view-transition')));
+    await page.getByRole('link', { name: 'Gallery' }).click();
+    assert.equal(await fading(), true, 'the map fades back into the gallery');
+    await page.locator('#map-view').waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('#main .thumb').first().isVisible(), true);
+});
+
 test('The header keeps every button beside the title on phones', async t => {
     const page = await openGallery(t, 'Justified');
     for (const label of ['Map', 'Gallery']) {
