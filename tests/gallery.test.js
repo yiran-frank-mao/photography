@@ -507,8 +507,13 @@ test('the lightbox grows out of the clicked photo and shrinks back into it', asy
     await lightboxShows(page, '/1.jpg');
     await settled();
     await page.getByRole('button', { name: 'Next photo' }).click();
+    await page.waitForFunction(() => {
+        const names = document.getAnimations().map(animation => animation.animationName);
+        return names.includes('lightbox-step-out') && names.includes('lightbox-step-in');
+    });
     await lightboxShows(page, '/2.jpg');
     await settled();
+    assert.equal(await page.evaluate(() => document.documentElement.classList.contains('lightbox-step')), false);
     await page.keyboard.press('Escape');
     await morphing();
     await page.waitForFunction(() => !document.getElementById('lightbox').open);

@@ -503,6 +503,8 @@ function initLightbox(main) {
     let originIndex = -1;
     let closing = false;
     let opening = false;
+    let stepping = 0;
+    let activeTransition = null;
     let motion = Promise.resolve();
     let swipe = null;
 
@@ -578,8 +580,10 @@ function initLightbox(main) {
             to = update();
             if (to) to.style.viewTransitionName = LIGHTBOX_NAME;
         });
+        activeTransition = transition;
+        // A newer transition skips this one; leave its names alone.
         const done = () => {
-            if (to) to.style.viewTransitionName = '';
+            if (to && activeTransition === transition) to.style.viewTransitionName = '';
         };
         transition.ready.catch(() => {});
         motion = transition.finished.then(done, done);
@@ -618,14 +622,27 @@ function initLightbox(main) {
         if (!dialog.open || closing || anchors.length <= 1) return;
         currentIndex = wrap(currentIndex + delta);
         const token = ++loadToken;
-        motion = Promise.resolve();
-        render(currentIndex);
-        image.animate(
-            reducedMotion()
-                ? [{ opacity: 0 }, { opacity: 1 }]
-                : [{ opacity: 0, translate: `${delta * 1.5}rem 0` }, { opacity: 1, translate: '0 0' }],
-            { duration: 260, easing: 'cubic-bezier(0.2, 0, 0, 1)' }
-        );
+        if (canMorph()) {
+            const root = document.documentElement;
+            root.style.setProperty('--lightbox-step', String(delta));
+            root.classList.add('lightbox-step');
+            stepping++;
+            morph(image, () => {
+                render(currentIndex);
+                return image;
+            }).then(() => {
+                if (--stepping <= 0) root.classList.remove('lightbox-step');
+            });
+        } else {
+            motion = Promise.resolve();
+            render(currentIndex);
+            image.animate(
+                reducedMotion()
+                    ? [{ opacity: 0 }, { opacity: 1 }]
+                    : [{ opacity: 0, translate: `${delta * 1.5}rem 0` }, { opacity: 1, translate: '0 0' }],
+                { duration: 260, easing: 'cubic-bezier(0.2, 0, 0, 1)' }
+            );
+        }
         describe(currentIndex, token);
         complete(currentIndex, token);
     }
@@ -641,6 +658,8 @@ function initLightbox(main) {
         if (!dialog.open || closing) return;
         closing = true;
         loadToken++;
+        stepping = 0;
+        document.documentElement.classList.remove('lightbox-step');
         const target = closeTarget();
         if (target && canMorph() && !image.classList.contains('is-pending')) {
             dialog.classList.add('morph');
