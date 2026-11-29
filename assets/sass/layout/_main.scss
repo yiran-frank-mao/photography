@@ -65,3 +65,34 @@
         }
     }
 }
+
+// Photos stay hidden until decoded, then fade in; see initReveal() in main.js.
+html.js #main .thumb {
+    opacity: 0;
+    transition: opacity 0.7s ease-out, scale 0.9s cubic-bezier(0.2, 0.7, 0.2, 1), translate 0.9s cubic-bezier(0.2, 0.7, 0.2, 1);
+    transition-delay: var(--reveal-delay, 0s);
+
+    @media (prefers-reduced-motion: no-preference) {
+        scale: 0.96;
+        translate: 0 1.5rem;
+    }
+
+    &.revealed {
+        opacity: 1;
+        scale: none;
+        translate: none;
+    }
+}
+
+// Shows the photos anyway if the gallery script never runs.
+html.js #main:not(.reveals) .thumb {
+    animation: thumb-failsafe 0.6s ease-out 3s forwards;
+}
+
+@keyframes thumb-failsafe {
+    to {
+        opacity: 1;
+        scale: none;
+        translate: none;
+    }
+}
